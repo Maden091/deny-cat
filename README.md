@@ -1,2 +1,21 @@
-# deny-cat
-make.fun bounty entry by Mission Control
+# Deny Everything: The Cat on the Keyboard
+
+Visual entry for the make.fun competition `u-jackxyz72-deny-everything-the-cat-on-the-keyboard-ffa826e7`.
+
+## Artwork
+
+`entry.png` (`1024x1024` PNG, <= 1 MiB) is a hand-printed gouache-and-ink editorial illustration of a wide-eyed ginger tabby caught red-handed sitting on a mechanical keyboard—one paw still mashing keys, a blank sticky note stuck crookedly to its forehead, and a glowing CRT monitor behind it displaying freshly typed gibberish.
+
+The artwork was created with Nano Banana image generation via Antigravity, inspected at final size, and saved as a `1024x1024` optimized PNG.
+
+## Run
+
+```bash
+python3 main.py
+```
+
+When `MAKEFUN_OUTPUT_DIR` is set (or `/output` exists), `main.py` copies `entry.png` into that directory and prints `entry.png`.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
