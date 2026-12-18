@@ -1,118 +1,89 @@
 #!/usr/bin/env python3
-"""Entrypoint for 'Deny Everything: The Cat on the Keyboard'.
-
-Validates the bundled 1024x1024 PNG artwork (`entry.png`) and writes a
-byte-identical copy into `$MAKEFUN_OUTPUT_DIR` (or the current working
-directory when unset).
-"""
+"""Entrypoint for 'Deny Everything: The Cat on the Keyboard' (v3)."""
 
 from __future__ import annotations
 
 import hashlib
 import os
+import stat
 import struct
-import sys
-import tempfile
 from pathlib import Path
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-PNG_IEND_CHUNK = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+MAX_PNG_BYTES = 1024 * 1024  # 1 MiB
 EXPECTED_WIDTH = 1024
 EXPECTED_HEIGHT = 1024
-MAX_FILE_BYTES = 1024 * 1024  # 1 MiB
-ENTRY_FILENAME = "entry.png"
 
 
-def validate_png_bytes(data: bytes) -> tuple[int, int]:
-    """Validate PNG signature, IHDR dimensions, IEND trailer, and size limit."""
-    if not data:
-        raise ValueError("entry.png is empty")
-    if len(data) > MAX_FILE_BYTES:
-        raise ValueError(
-            f"entry.png exceeds 1 MiB limit ({len(data)} > {MAX_FILE_BYTES} bytes)"
-        )
-    if len(data) < 45 or data[:8] != PNG_SIGNATURE:
-        raise ValueError("entry.png does not have a valid PNG signature")
-    chunk_len, chunk_type = struct.unpack(">I4s", data[8:16])
-    if chunk_type != b"IHDR" or chunk_len != 13:
-        raise ValueError("entry.png is missing a valid IHDR chunk")
-    width, height = struct.unpack(">II", data[16:24])
-    if (width, height) != (EXPECTED_WIDTH, EXPECTED_HEIGHT):
-        raise ValueError(
-            f"Unexpected PNG dimensions: {width}x{height} "
-            f"(expected {EXPECTED_WIDTH}x{EXPECTED_HEIGHT})"
-        )
-    if data[-12:] != PNG_IEND_CHUNK:
-        raise ValueError("entry.png is truncated or missing a valid IEND chunk")
-    return width, height
+def validate_png(data: bytes) -> None:
+    """Validate PNG signature, size limit, IHDR (1024x1024), and IEND chunk."""
+    if len(data) > MAX_PNG_BYTES:
+        raise ValueError(f"PNG exceeds 1 MiB limit: {len(data)} bytes")
+    if not data.startswith(PNG_SIGNATURE):
+        raise ValueError("Invalid PNG signature")
 
+    offset = len(PNG_SIGNATURE)
+    ihdr_seen = False
+    iend_seen = False
 
-def resolve_output_dir() -> Path:
-    """Return `$MAKEFUN_OUTPUT_DIR` if set and non-empty, otherwise cwd."""
-    env_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "").strip()
-    output_dir = Path(env_dir) if env_dir else Path.cwd()
-    if output_dir.exists() and not output_dir.is_dir():
-        raise NotADirectoryError(
-            f"Output path exists and is not a directory: {output_dir}"
-        )
-    output_dir.mkdir(parents=True, exist_ok=True)
-    return output_dir
+    while offset + 8 <= len(data):
+        length, chunk_type = struct.unpack(">I4s", data[offset : offset + 8])
+        chunk_data_start = offset + 8
+        chunk_data_end = chunk_data_start + length
+        crc_end = chunk_data_end + 4
 
+        if crc_end > len(data):
+            raise ValueError(f"Truncated PNG chunk: {chunk_type!r}")
 
-def write_atomic_copy(destination_path: Path, raw_bytes: bytes) -> None:
-    """Write `raw_bytes` atomically into `destination_path`'s parent directory."""
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            dir=destination_path.parent,
-            prefix=".entry.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp_file:
-            tmp_path = Path(tmp_file.name)
-            tmp_file.write(raw_bytes)
-            tmp_file.flush()
-        os.replace(tmp_path, destination_path)
-    except Exception:
-        if tmp_path is not None and tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-        raise
+        if chunk_type == b"IHDR":
+            if length != 13:
+                raise ValueError(f"Invalid IHDR length: {length}")
+            width, height = struct.unpack(">II", data[chunk_data_start : chunk_data_start + 8])
+            if width != EXPECTED_WIDTH or height != EXPECTED_HEIGHT:
+                raise ValueError(f"Unexpected dimensions: {width}x{height}")
+            ihdr_seen = True
+        elif chunk_type == b"IEND":
+            iend_seen = True
+            if crc_end != len(data):
+                raise ValueError("Trailing bytes after IEND chunk")
+            break
+
+        offset = crc_end
+
+    if not ihdr_seen:
+        raise ValueError("Missing IHDR chunk")
+    if not iend_seen:
+        raise ValueError("Missing IEND chunk")
 
 
 def main() -> int:
-    source_path = Path(__file__).resolve().parent / ENTRY_FILENAME
-    if not source_path.is_file():
-        raise FileNotFoundError(f"Bundled artwork not found: {source_path}")
+    src_path = Path(__file__).resolve().parent / "entry.png"
+    if not src_path.is_file():
+        raise FileNotFoundError(f"Source image not found: {src_path}")
 
-    raw_bytes = source_path.read_bytes()
-    width, height = validate_png_bytes(raw_bytes)
-    expected_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    data = src_path.read_bytes()
+    validate_png(data)
+    src_sha256 = hashlib.sha256(data).hexdigest()
 
-    output_dir = resolve_output_dir()
-    destination_path = output_dir.resolve() / ENTRY_FILENAME
+    output_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR") or os.getcwd())
+    output_dir.mkdir(parents=True, exist_ok=True)
+    out_path = output_dir / "entry.png"
 
-    if destination_path != source_path:
-        write_atomic_copy(destination_path, raw_bytes)
+    # Write directly and explicitly set 0o644 so other users (grader) can read it.
+    out_path.write_bytes(data)
+    os.chmod(out_path, 0o644)
 
-    written_bytes = destination_path.read_bytes()
-    actual_sha256 = hashlib.sha256(written_bytes).hexdigest()
-    if actual_sha256 != expected_sha256:
-        raise IOError(
-            f"Output verification failed: expected sha256 {expected_sha256}, "
-            f"got {actual_sha256}"
-        )
+    out_data = out_path.read_bytes()
+    out_sha256 = hashlib.sha256(out_data).hexdigest()
+    if out_sha256 != src_sha256:
+        raise RuntimeError(f"SHA-256 mismatch: {out_sha256} != {src_sha256}")
 
-    print(
-        f"Verified {destination_path} "
-        f"({width}x{height}, {len(written_bytes)} bytes, sha256={actual_sha256})"
-    )
+    mode = stat.S_IMODE(out_path.stat().st_mode)
+    if mode != 0o644:
+        raise PermissionError(f"Output file mode must be 0o644, got {oct(mode)}")
+
     return 0
 
 
 if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except Exception as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        raise SystemExit(1)
+    raise SystemExit(main())
